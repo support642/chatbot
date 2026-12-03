@@ -23,6 +23,13 @@ import {
     removeOpenAIKey
 } from "../controllers/chatbotSettingsController.js";
 
+import {
+    transcribeVoice,
+    speakText
+} from "../controllers/chatbotVoiceController.js";
+
+import { MAX_AUDIO_BYTES } from "../services/chatbotVoiceService.js";
+
 import chatbotAdminMiddleware from "../middleware/chatbotAdminMiddleware.js";
 import superAdminMiddleware from "../middleware/superAdminMiddleware.js";
 
@@ -99,6 +106,34 @@ router.get(
     chatbotAdminMiddleware,
     getAdminWorkReportsByDateRangeController
 );
+
+
+// ==========================================
+// Voice: mic (speech -> text) and speaker (reply -> speech)
+// The audio body is raw bytes, so it is parsed here instead of by express.json().
+// ==========================================
+
+const rawAudioParser = express.raw({
+    type: ["audio/*", "application/octet-stream"],
+    limit: MAX_AUDIO_BYTES
+});
+
+// JSON errors instead of Express's default HTML page (which also shows a stack trace).
+const parseAudioBody = (req, res, next) =>
+    rawAudioParser(req, res, (err) => {
+        if (!err) return next();
+
+        return res.status(err.status || 400).json({
+            success: false,
+            message: err.type === "entity.too.large"
+                ? "Recording bahut lambi hai. Kripya chhota sawaal boliye (1 minute se kam)."
+                : "Audio padha nahi ja saka."
+        });
+    });
+
+router.post("/voice/transcribe", parseAudioBody, transcribeVoice);
+
+router.post("/voice/speak", speakText);
 
 
 // ==========================================

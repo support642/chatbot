@@ -1868,6 +1868,66 @@ export const getMachineDetails = async (args, profile, { maxLimit = MAX_LIST_LIM
             showing: tasks.rows.length,
             rows: strip(tasks.rows, ["total_matching", "pending_total", "overdue_total"])
         },
-        repair_history: { total: total(repairs), rows: strip(repairs.rows, ["total_matching"]) }
+        repair_history: { total: total(repairs), rows: strip(repairs.rows, ["total_matching"]) },
+        ...(machine && !total(equipment) && !total(parts) && !firstTask.total_matching && !total(repairs)
+            ? await findSimilarMachines(machine, profile)
+            : {})
+    };
+};
+
+// Levenshtein distance (number of single-letter edits between two strings).
+const editDistance = (a, b) => {
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+        const cur = [i];
+        for (let j = 1; j <= b.length; j++) {
+            cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        }
+        prev = cur;
+    }
+    return prev[b.length];
+};
+
+// A machine name that matched nothing is often slightly off (typed or heard by the mic,
+// e.g. "Computer GP" for "Computer jp"). Offer the closest real machine names in scope:
+// same words first, then names that share a word, then names with a similar spelling.
+const findSimilarMachines = async (machine, profile) => {
+    const params = [];
+    const clauses = buildMachineScope(profile, params, "e");
+    const result = await pool.query(
+        `SELECT DISTINCT TRIM(e.equipment_name) AS name
+         FROM equipment_master e ${whereSql(clauses)}
+         LIMIT 2000`,
+        params
+    ).catch(() => null);
+
+    const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const target = norm(machine);
+    const targetWords = target.split(" ").filter((w) => w.length >= 2);
+
+    const ranked = (result?.rows || [])
+        .map((r) => r.name)
+        .filter(Boolean)
+        .map((name) => {
+            const n = norm(name);
+            const words = n.split(" ");
+            const shared = targetWords.filter((w) => words.some((x) => x.startsWith(w) || w.startsWith(x))).length;
+            const distance = editDistance(n, target);
+            return { name, shared, score: distance / Math.max(n.length, target.length, 1) };
+        })
+        // Keep only plausible matches: a shared word or a close spelling.
+        .filter((m) => m.shared > 0 || m.score <= 0.4)
+        .sort((a, b) => b.shared - a.shared || a.score - b.score);
+
+    const names = ranked.slice(0, 5).map((m) => m.name);
+    if (!names.length) return {};
+
+    return {
+        no_exact_match: true,
+        similar_machines: names,
+        note:
+            `No machine named "${machine}" was found. The name may have been typed or heard slightly wrong. ` +
+            "Tell the user nothing matched and ask if they meant one of similar_machines (list the first few). " +
+            "Do NOT show details of another machine without asking."
     };
 };

@@ -34,7 +34,8 @@ const model = process.env.OPENAI_MODEL?.trim() || "gpt-4o";
 let aiClient = null;
 let aiClientKey = null;
 
-const getAiClient = async () => {
+// Exported for the voice service, so speech uses the same (DB / .env) key.
+export const getAiClient = async () => {
     const key = await getActiveOpenAIKey();
 
     if (!key) {
