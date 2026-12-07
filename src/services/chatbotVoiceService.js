@@ -38,7 +38,7 @@ const STT_PROMPT =
 const NAMES_TTL_MS = 10 * 60 * 1000;
 let namesCache = { text: "", at: 0 };
 
-const buildSttPrompt = async () => {
+const buildSttPrompt = async (basePrompt = STT_PROMPT) => {
     if (Date.now() - namesCache.at > NAMES_TTL_MS) {
         try {
             const { rows } = await readOnlyPool.query(
@@ -58,8 +58,8 @@ const buildSttPrompt = async () => {
     }
 
     return namesCache.text
-        ? `${STT_PROMPT} Machine and department names used here: ${namesCache.text}.`
-        : STT_PROMPT;
+        ? `${basePrompt} Machine and department names used here: ${namesCache.text}.`
+        : basePrompt;
 };
 
 // Voice style per reply language. Both must sound clearly Indian, never American.
@@ -165,7 +165,7 @@ export const isSupportedAudioType = (contentType) => Boolean(EXTENSIONS[baseMime
 // Speech -> text
 // =====================================================
 
-export const transcribeAudio = async (buffer, contentType) => {
+const transcribeRaw = async (buffer, contentType, prompt) => {
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
         throw createError("No audio received.", 400);
     }
@@ -186,10 +186,58 @@ export const transcribeAudio = async (buffer, contentType) => {
     const result = await client.audio.transcriptions.create({
         model: STT_MODEL,
         file,
-        prompt: await buildSttPrompt()
+        prompt: await buildSttPrompt(prompt)
     });
 
-    return romanize(String(result?.text || "").trim());
+    return String(result?.text || "").trim();
+};
+
+// Chat question: Hindi comes back as Roman Hinglish (what the chat understands best).
+export const transcribeAudio = async (buffer, contentType) =>
+    romanize(await transcribeRaw(buffer, contentType, STT_PROMPT));
+
+// Typing into a text box by voice: written the way the person spoke -
+// Hindi in Devanagari, English in English. Never translated.
+const DICTATION_PROMPT =
+    "Dictation into a form of the Rama Checklist and Delegation work system (task remarks, repair requests, " +
+    "task descriptions, reasons). Transcribe exactly what is said, with proper punctuation. Never translate. " +
+    "If the speaker speaks Hindi, write it in Hindi Devanagari script, for example: " +
+    "'मशीन का बेल्ट टूट गया है, कल तक बदल देंगे।'. If the speaker speaks English, write it in English, " +
+    "for example: 'The motor bearing was replaced today.'";
+
+const TO_DEVANAGARI_DICTATION =
+    "Rewrite the user's Hindi text in Hindi Devanagari script. It may be in Urdu script or in Roman letters. " +
+    "Write English words the way they are said in Hindi, in Devanagari (machine -> मशीन, belt -> बेल्ट). " +
+    "Keep numbers, codes and names as spoken. Do NOT translate, answer, shorten or add anything. Output only the text.";
+
+const URDU_SCRIPT = /[؀-ۿ]/;
+
+export const transcribeDictation = async (buffer, contentType) => {
+    const text = await transcribeRaw(buffer, contentType, DICTATION_PROMPT);
+
+    // Hindi sometimes comes back in Urdu script or Roman letters: put it in Devanagari.
+    // English stays English.
+    if (!text || !(URDU_SCRIPT.test(text) || looksHinglish(text))) {
+        return text;
+    }
+
+    try {
+        const client = await getAiClient();
+        const response = await client.chat.completions.create({
+            model: ROMANIZE_MODEL,
+            temperature: 0,
+            max_completion_tokens: 800,
+            messages: [
+                { role: "system", content: TO_DEVANAGARI_DICTATION },
+                { role: "user", content: text }
+            ]
+        });
+        const hindi = String(response.choices?.[0]?.message?.content || "").trim();
+        return hindi && /[ऀ-ॿ]/.test(hindi) && !URDU_SCRIPT.test(hindi) ? hindi : text;
+    } catch (error) {
+        console.error("Dictation Devanagari conversion failed:", error.message);
+        return text;
+    }
 };
 
 // The transcription models write spoken Hindi / Hinglish in Devanagari (whisper-1
@@ -359,10 +407,10 @@ const SPOKEN_LANGUAGE = {
         "Abhishek Kumar has 2 of them. The full list is on screen.'"
 };
 
-const numbersIn = (text) => String(text).match(/d+(?:[.,]d+)*/g) || [];
+const numbersIn = (text) => String(text).match(/\d+(?:[.,]\d+)*/g) || [];
 const plainNumber = (n) => n.replace(/,/g, "");
-const titleCaseNames = (text) => String(text).replace(/[A-Z]{2,}(?:s+[A-Z]{2,})+/g,
-    (name) => name.toLowerCase().replace(/[a-z]/g, (ch) => ch.toUpperCase()));
+const titleCaseNames = (text) => String(text).replace(/\b[A-Z]{2,}(?:\s+[A-Z]{2,})+\b/g,
+    (name) => name.toLowerCase().replace(/\b[a-z]/g, (ch) => ch.toUpperCase()));
 
 // Returns the spoken version, or null (caller then reads the screen text) when it fails
 // or mentions a number that is not in the answer.

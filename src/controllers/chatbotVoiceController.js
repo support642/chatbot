@@ -1,7 +1,8 @@
 import {
     isSupportedAudioType,
     synthesizeSpeech,
-    transcribeAudio
+    transcribeAudio,
+    transcribeDictation
 } from "../services/chatbotVoiceService.js";
 
 const sendError = (res, error, fallback) => {
@@ -35,6 +36,29 @@ export const transcribeVoice = async (req, res) => {
             return res.status(422).json({
                 success: false,
                 message: "Awaaz samajh nahi aayi. Kripya dobara boliye."
+            });
+        }
+
+        return res.status(200).json({ success: true, data: { text } });
+    } catch (error) {
+        return sendError(res, error, "Unable to convert speech to text.");
+    }
+};
+
+
+// POST /voice/dictate  (raw audio body) - mic on any text box: Hindi in Devanagari, English in English
+export const dictateVoice = async (req, res) => {
+    try {
+        if (!isSupportedAudioType(req.headers["content-type"])) {
+            return res.status(415).json({ success: false, message: "Unsupported audio format." });
+        }
+
+        const text = await transcribeDictation(req.body, req.headers["content-type"]);
+
+        if (!text) {
+            return res.status(422).json({
+                success: false,
+                message: "आवाज़ समझ नहीं आई, कृपया दोबारा बोलिए। (Could not understand, please speak again.)"
             });
         }
 

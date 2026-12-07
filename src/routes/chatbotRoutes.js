@@ -25,19 +25,62 @@ import {
 
 import {
     transcribeVoice,
+    dictateVoice,
     speakText
 } from "../controllers/chatbotVoiceController.js";
 
 import { MAX_AUDIO_BYTES } from "../services/chatbotVoiceService.js";
 
 import chatbotAdminMiddleware from "../middleware/chatbotAdminMiddleware.js";
+import chatbotUserMiddleware from "../middleware/chatbotUserMiddleware.js";
 import superAdminMiddleware from "../middleware/superAdminMiddleware.js";
 
 const router = express.Router();
 
-// The AI chatbot is only for administrators (super_admin, div_admin, admin).
-// Role is read from the database, so normal users are blocked on EVERY route.
+
+// The audio body is raw bytes, so it is parsed here instead of by express.json().
+const rawAudioParser = express.raw({
+    type: ["audio/*", "application/octet-stream"],
+    limit: MAX_AUDIO_BYTES
+});
+
+// JSON errors instead of Express's default HTML page (which also shows a stack trace).
+const parseAudioBody = (req, res, next) =>
+    rawAudioParser(req, res, (err) => {
+        if (!err) return next();
+
+        return res.status(err.status || 400).json({
+            success: false,
+            message: err.type === "entity.too.large"
+                ? "Recording bahut lambi hai. Kripya chhota sawaal boliye (1 minute se kam)."
+                : "Audio padha nahi ja saka."
+        });
+    });
+
+// ==========================================
+// Every active employee: speak-to-type on any text box in the app.
+// Only turns speech into text (Hindi -> Devanagari, English -> English);
+// it reads no task data at all.
+// ==========================================
+
+router.post("/voice/dictate", chatbotUserMiddleware, parseAudioBody, dictateVoice);
+
+
+// ==========================================
+// Everything below: administrators only (super_admin, div_admin, admin).
+// Role is read from the database, so normal users are blocked here.
+// ==========================================
+
 router.use(chatbotAdminMiddleware);
+
+
+// ==========================================
+// Voice in the AI chat: mic (question -> text) and speaker (reply -> speech)
+// ==========================================
+
+router.post("/voice/transcribe", parseAudioBody, transcribeVoice);
+
+router.post("/voice/speak", speakText);
 
 
 // ==========================================
@@ -106,34 +149,6 @@ router.get(
     chatbotAdminMiddleware,
     getAdminWorkReportsByDateRangeController
 );
-
-
-// ==========================================
-// Voice: mic (speech -> text) and speaker (reply -> speech)
-// The audio body is raw bytes, so it is parsed here instead of by express.json().
-// ==========================================
-
-const rawAudioParser = express.raw({
-    type: ["audio/*", "application/octet-stream"],
-    limit: MAX_AUDIO_BYTES
-});
-
-// JSON errors instead of Express's default HTML page (which also shows a stack trace).
-const parseAudioBody = (req, res, next) =>
-    rawAudioParser(req, res, (err) => {
-        if (!err) return next();
-
-        return res.status(err.status || 400).json({
-            success: false,
-            message: err.type === "entity.too.large"
-                ? "Recording bahut lambi hai. Kripya chhota sawaal boliye (1 minute se kam)."
-                : "Audio padha nahi ja saka."
-        });
-    });
-
-router.post("/voice/transcribe", parseAudioBody, transcribeVoice);
-
-router.post("/voice/speak", speakText);
 
 
 // ==========================================
